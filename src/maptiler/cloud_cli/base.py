@@ -70,6 +70,16 @@ class AutoGeoreferenceResponse:
     progress: float
 
 
+@dataclass
+class GeocodingBatchResponse:
+    id: UUID
+    state: str
+    progress: float
+    upload: Optional[S3Upload]
+    download_url: Optional[str]
+    errors: list[Error]
+
+
 class ClientError(Exception):
     status_code: int
     errors: list[Error]
