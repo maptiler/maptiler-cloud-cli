@@ -1,3 +1,4 @@
+import json
 import re
 from dataclasses import dataclass
 from operator import attrgetter
@@ -522,3 +523,116 @@ def georeference(
         for error in task.errors:
             click.echo(error.message, err=True)
         raise click.Abort()
+
+
+GEOCODING_INPUT_FORMATS = {
+    ".csv": "csv",
+    ".xls": "xls",
+    ".xlsx": "xlsx",
+    ".jsonl": "jsonl",
+}
+
+
+@cli.group()
+def geocoding():
+    pass
+
+
+@geocoding.command("batch")
+@click.option(
+    "--params-file",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    required=True,
+    help="JSON file with the geocoding parameters.",
+)
+@click.option(
+    "--output",
+    type=click.Path(dir_okay=False, path_type=Path),
+    required=True,
+    help="Where to save the result.",
+)
+@click.argument(
+    "input_file",
+    metavar="INPUT",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+)
+@click.pass_context
+def geocoding_batch(
+    context: click.Context,
+    params_file: Path,
+    output: Path,
+    input_file: Path,
+):
+    client: Client = context.obj
+
+    try:
+        params = json.loads(params_file.read_text(encoding="utf-8"))
+    except ValueError as ex:
+        raise click.BadParameter(str(ex), param_hint="--params-file")
+    if not isinstance(params, dict):
+        raise click.BadParameter("must be a JSON object", param_hint="--params-file")
+    if "input_format" not in params:
+        input_format = GEOCODING_INPUT_FORMATS.get(input_file.suffix.lower())
+        if input_format is not None:
+            params["input_format"] = input_format
+
+    click.echo("Starting")
+    try:
+        batch = client.create_geocoding_batch(
+            filename=input_file.name,
+            size=input_file.stat().st_size,
+            params=params,
+        )
+    except ClientError as ex:
+        click.echo("Could not create batch", err=True)
+        for error in ex.errors:
+            click.echo(error.message, err=True)
+        raise click.Abort()
+
+    try:
+        click.echo("Uploading")
+        if batch.upload is None:
+            raise RuntimeError("No upload in the response")
+        upload_result = upload_to_s3(input_file, batch.upload)
+
+        click.echo("Processing")
+        try:
+            batch = client.process_geocoding_batch(batch.id, upload_result)
+        except ClientError as ex:
+            click.echo("Could not start processing", err=True)
+            for error in ex.errors:
+                click.echo(error.message, err=True)
+            raise click.Abort()
+
+        delay = 5
+        while batch.state not in {"completed", "canceled", "failed"}:
+            sleep(delay)
+            if delay < 60:
+                delay += 1
+            batch = client.geocoding_batch(batch.id)
+    except KeyboardInterrupt:
+        click.echo("Canceling", err=True)
+        client.cancel_geocoding_batch(batch.id)
+        raise click.Abort()
+
+    if batch.state == "completed":
+        click.echo("Downloading")
+        download_file(batch.download_url, output)
+        click.echo("Finished")
+        click.echo(batch.id)
+    elif batch.state == "canceled":
+        click.echo("Canceled")
+    elif batch.state == "failed":
+        click.echo("Failed", err=True)
+        for error in batch.errors:
+            click.echo(error.message, err=True)
+        raise click.Abort()
+
+
+def download_file(url: str, file: Path):
+    with requests.get(url, stream=True) as response:
+        if not response.ok:
+            raise RuntimeError("Could not download the result", response.status_code)
+        with file.open("wb") as fp:
+            for chunk in response.iter_content(chunk_size=1024 * 1024):
+                fp.write(chunk)
