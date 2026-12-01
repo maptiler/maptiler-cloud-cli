@@ -256,6 +256,76 @@ class Client:
         self.check(response)
         return self.auto_georeference_response(response.json())
 
+    def geocoding_batch_response(self, data: dict) -> GeocodingBatchResponse:
+        if data.get("upload") is not None:
+            upload = S3Upload(
+                part_size=data["upload"]["part_size"],
+                parts=[
+                    S3UploadPart(part_id=item["part_id"], url=item["url"])
+                    for item in data["upload"]["parts"]
+                ],
+            )
+        else:
+            upload = None
+
+        if data.get("errors"):
+            errors = [Error(item["message"]) for item in data["errors"]]
+        else:
+            errors = []
+
+        return GeocodingBatchResponse(
+            id=UUID(data["id"]),
+            state=data["state"],
+            progress=data["progress"],
+            upload=upload,
+            download_url=data.get("download_url"),
+            errors=errors,
+        )
+
+    def create_geocoding_batch(
+        self, filename: str, size: int, params: dict
+    ) -> GeocodingBatchResponse:
+        response = self.session.post(
+            urljoin(self.base_url, "/v1/geocoding/batch"),
+            json={"filename": filename, "size": size, "params": params},
+        )
+        self.check(response)
+        return self.geocoding_batch_response(response.json())
+
+    def geocoding_batch(self, batch_id: UUID) -> GeocodingBatchResponse:
+        response = self.session.get(
+            urljoin(self.base_url, f"/v1/geocoding/batch/{batch_id}")
+        )
+        self.check(response)
+        return self.geocoding_batch_response(response.json())
+
+    def process_geocoding_batch(
+        self, batch_id: UUID, upload_result: S3UploadResult
+    ) -> GeocodingBatchResponse:
+        response = self.session.post(
+            urljoin(self.base_url, f"/v1/geocoding/batch/{batch_id}/process"),
+            json={
+                "upload_result": {
+                    "type": "s3_multipart",
+                    "parts": [
+                        {"part_id": item.part_id, "etag": item.etag}
+                        for item in sorted(
+                            upload_result.parts, key=attrgetter("part_id")
+                        )
+                    ],
+                }
+            },
+        )
+        self.check(response)
+        return self.geocoding_batch_response(response.json())
+
+    def cancel_geocoding_batch(self, batch_id: UUID) -> GeocodingBatchResponse:
+        response = self.session.post(
+            urljoin(self.base_url, f"/v1/geocoding/batch/{batch_id}/cancel")
+        )
+        self.check(response)
+        return self.geocoding_batch_response(response.json())
+
 
 @click.group()
 @click.option("--token", type=str, envvar="MAPTILER_TOKEN", required=True)
