@@ -525,14 +525,6 @@ def georeference(
         raise click.Abort()
 
 
-GEOCODING_INPUT_FORMATS = {
-    ".csv": "csv",
-    ".xls": "xls",
-    ".xlsx": "xlsx",
-    ".jsonl": "jsonl",
-}
-
-
 @cli.group()
 def geocoding():
     pass
@@ -571,10 +563,8 @@ def geocoding_batch(
         raise click.BadParameter(str(ex), param_hint="--params-file")
     if not isinstance(params, dict):
         raise click.BadParameter("must be a JSON object", param_hint="--params-file")
-    if "input_format" not in params:
-        input_format = GEOCODING_INPUT_FORMATS.get(input_file.suffix.lower())
-        if input_format is not None:
-            params["input_format"] = input_format
+    if "input_format" not in params and input_file.suffix:
+        params["input_format"] = input_file.suffix[1:]
 
     click.echo("Starting")
     try:
