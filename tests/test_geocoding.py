@@ -184,10 +184,12 @@ def test_batch_input_format_from_extension(run, requests_mock):
     run(params={"geocode_type": "forward"}, input_name="addresses.xlsx")
     run(params={"geocode_type": "forward", "input_format": "csv"}, input_name="a.xlsx")
     run(params={"geocode_type": "forward"}, input_name="addresses.txt")
+    run(params={"geocode_type": "forward"}, input_name="addresses")
 
     sent = [request.json()["params"] for request in create.request_history]
     assert sent == [
         {"geocode_type": "forward", "input_format": "xlsx"},
         {"geocode_type": "forward", "input_format": "csv"},
+        {"geocode_type": "forward", "input_format": "txt"},
         {"geocode_type": "forward"},
     ]
