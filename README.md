@@ -90,6 +90,27 @@ For more control over tileset management, you can use the
 [MapTiler Service API](https://docs.maptiler.com/cloud/admin-api/).
 The admin API allows you to create, update or delete a tileset among other actions.
 
+### Auto-georeference a tileset
+
+To georeference an uploaded tileset automatically, use the `tiles georeference` command
+with the ID of the tileset.
+
+```shell
+maptiler-cloud tiles georeference --document-id=EXISTING_TILESET_ID
+```
+
+Without a location, the service reads it from the EXIF metadata of the input file.
+If the file has no location, or you want to use a different one, pass it with
+`--lat` and `--lon`. You must pass both of them.
+
+```shell
+maptiler-cloud tiles georeference --document-id=EXISTING_TILESET_ID --lat=50.0755 --lon=14.4378
+```
+
+The command waits for the georeferencing to finish and prints the ID of the resulting document.
+
+Press Ctrl+C to cancel the georeferencing.
+
 ### Batch geocoding
 
 To geocode a whole file of addresses (or coordinates), use the `geocoding batch` command.
