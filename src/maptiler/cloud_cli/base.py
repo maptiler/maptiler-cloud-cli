@@ -352,7 +352,7 @@ def ingest_datasets(
 ):
     client: Client = context.obj
 
-    click.echo("Starting")
+    echo("Starting")
     try:
         ingest = client.create_ingest(
             filename=container.name,
@@ -365,7 +365,7 @@ def ingest_datasets(
             click.echo(error.message, err=True)
         raise click.Abort()
 
-    click.echo("Uploading")
+    echo("Uploading")
     if isinstance(ingest.upload, S3Upload):
         upload_result = upload_to_s3(container, ingest.upload)
     elif isinstance(ingest.upload, GoogleDriveUpload):
@@ -374,7 +374,7 @@ def ingest_datasets(
     else:
         raise RuntimeError
 
-    click.echo("Processing")
+    echo("Processing")
     try:
         ingest = client.process_ingest(ingest.id, upload_result)
     except ClientError as ex:
@@ -391,10 +391,10 @@ def ingest_datasets(
         ingest = client.ingest(ingest.id)
 
     if ingest.state == "completed":
-        click.echo("Finished")
+        echo("Finished")
         click.echo(ingest.document_id)
     elif ingest.state == "canceled":
-        click.echo("Canceled")
+        echo("Canceled")
     elif ingest.state == "failed":
         click.echo("Failed", err=True)
         for error in ingest.errors:
@@ -491,7 +491,7 @@ def georeference(
     else:
         location = None
 
-    click.echo("Starting")
+    echo("Starting")
     try:
         task = client.create_auto_georeference(document_id, location)
     except ClientError as ex:
@@ -500,7 +500,7 @@ def georeference(
             click.echo(error.message, err=True)
         raise click.Abort()
 
-    click.echo("Processing")
+    echo("Processing")
     try:
         delay = 5
         while task.state not in {"completed", "canceled", "failed"}:
@@ -514,10 +514,10 @@ def georeference(
         raise click.Abort()
 
     if task.state == "completed":
-        click.echo("Finished")
+        echo("Finished")
         click.echo(task.output_document_id)
     elif task.state == "canceled":
-        click.echo("Canceled")
+        echo("Canceled")
     elif task.state == "failed":
         click.echo("Failed", err=True)
         for error in task.errors:
@@ -540,8 +540,13 @@ def geocoding():
 @click.option(
     "--output",
     type=click.Path(dir_okay=False, path_type=Path),
-    required=True,
     help="Where to save the result.",
+)
+@click.option(
+    "--stdout",
+    "to_stdout",
+    is_flag=True,
+    help="Write the result to stdout. Status messages go to stderr.",
 )
 @click.argument(
     "input_file",
@@ -552,10 +557,20 @@ def geocoding():
 def geocoding_batch(
     context: click.Context,
     params_file: Path,
-    output: Path,
+    output: Optional[Path],
+    to_stdout: bool,
     input_file: Path,
 ):
     client: Client = context.obj
+
+    if output is not None and to_stdout:
+        raise click.UsageError("--output and --stdout can't be used together")
+    if output is None and not to_stdout:
+        raise click.UsageError("Pass either --output or --stdout")
+
+    # With --stdout, the result goes to stdout, so status messages go to stderr.
+    def echo(message):
+        click.echo(message, err=to_stdout)
 
     try:
         params = json.loads(params_file.read_text(encoding="utf-8"))
@@ -566,7 +581,7 @@ def geocoding_batch(
     if "input_format" not in params and input_file.suffix:
         params["input_format"] = input_file.suffix[1:]
 
-    click.echo("Starting")
+    echo("Starting")
     try:
         batch = client.create_geocoding_batch(
             filename=input_file.name,
@@ -578,15 +593,15 @@ def geocoding_batch(
         for error in ex.errors:
             click.echo(error.message, err=True)
         raise click.Abort()
-    click.echo(f"Batch ID: {batch.id}")
+    echo(f"Batch ID: {batch.id}")
 
     try:
-        click.echo("Uploading")
+        echo("Uploading")
         if batch.upload is None:
             raise RuntimeError("No upload in the response")
         upload_result = upload_to_s3(input_file, batch.upload)
 
-        click.echo("Processing")
+        echo("Processing")
         try:
             batch = client.process_geocoding_batch(batch.id, upload_result)
         except ClientError as ex:
@@ -600,7 +615,7 @@ def geocoding_batch(
         while batch.state not in {"completed", "canceled", "failed"}:
             status = geocoding_batch_status(batch)
             if status != last_status:
-                click.echo(status)
+                echo(status)
                 last_status = status
             sleep(delay)
             if delay < 60:
@@ -612,12 +627,12 @@ def geocoding_batch(
         raise click.Abort()
 
     if batch.state == "completed":
-        click.echo("Downloading")
+        echo("Downloading")
         download_file(batch.download_url, output)
-        click.echo("Finished")
-        click.echo(batch.id)
+        echo("Finished")
+        echo(batch.id)
     elif batch.state == "canceled":
-        click.echo("Canceled")
+        echo("Canceled")
     elif batch.state == "failed":
         click.echo("Failed", err=True)
         for error in batch.errors:
@@ -633,10 +648,17 @@ def geocoding_batch_status(batch: GeocodingBatchResponse) -> str:
     return f"Progress: {batch.progress:.1f}%"
 
 
-def download_file(url: str, file: Path):
+def download_file(url: str, file: Optional[Path]):
     with requests.get(url, stream=True) as response:
         if not response.ok:
             raise RuntimeError("Could not download the result", response.status_code)
-        with file.open("wb") as fp:
-            for chunk in response.iter_content(chunk_size=1024 * 1024):
+        chunks = response.iter_content(chunk_size=1024 * 1024)
+        if file is None:
+            fp = click.get_binary_stream("stdout")
+            for chunk in chunks:
                 fp.write(chunk)
+            fp.flush()
+        else:
+            with file.open("wb") as fp:
+                for chunk in chunks:
+                    fp.write(chunk)

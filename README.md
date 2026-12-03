@@ -120,6 +120,13 @@ It uploads the file, waits for the geocoding to finish and saves the result.
 maptiler-cloud geocoding batch --params-file=params.json --output=result.geojson addresses.csv
 ```
 
+To write the result to stdout instead, use `--stdout`. Status messages then go to stderr,
+so they don't mix with the result:
+
+```shell
+maptiler-cloud geocoding batch --params-file=params.json --stdout addresses.csv > result.geojson
+```
+
 The input can be a `.csv`, `.xls`, `.xlsx` or `.jsonl` file. The geocoding parameters
 are read from a JSON file, for example:
 

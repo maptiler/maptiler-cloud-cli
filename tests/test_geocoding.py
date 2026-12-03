@@ -55,12 +55,18 @@ def run(tmp_path, monkeypatch):
     monkeypatch.setattr(base, "upload_to_s3", fake_upload)
     monkeypatch.setattr(base, "sleep", lambda seconds: None)
 
-    def run(params=FORWARD_PARAMS, input_name="addresses.csv"):
+    def run(params=FORWARD_PARAMS, input_name="addresses.csv", output_args=None):
         input_file = tmp_path / input_name
         input_file.write_text("Bar")
         params_file = tmp_path / "params.json"
         params_file.write_text(json.dumps(params))
-        result = CliRunner().invoke(
+        if output_args is None:
+            output_args = [f"--output={tmp_path / 'out.geojson'}"]
+        try:
+            runner = CliRunner(mix_stderr=False)  # click < 8.2
+        except TypeError:
+            runner = CliRunner()  # click >= 8.2 keeps stderr apart already
+        result = runner.invoke(
             cli,
             [
                 "--token=Foo",
@@ -68,7 +74,7 @@ def run(tmp_path, monkeypatch):
                 "geocoding",
                 "batch",
                 f"--params-file={params_file}",
-                f"--output={tmp_path / 'out.geojson'}",
+                *output_args,
                 str(input_file),
             ],
         )
@@ -101,10 +107,10 @@ def test_batch_success(run, requests_mock):
 
     result = run()
 
-    assert result.exit_code == 0, result.output
-    assert result.output.splitlines()[-1] == BATCH_ID
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.splitlines()[-1] == BATCH_ID
     assert result.output_file.read_bytes() == b'{"type": "FeatureCollection"}'
-    assert DOWNLOAD_URL not in result.output
+    assert DOWNLOAD_URL not in result.stdout + result.stderr
 
     create, process = [r for r in requests_mock.request_history if r.method == "POST"]
     assert create.headers["Authorization"] == "Token Foo"
@@ -143,7 +149,8 @@ def test_batch_create_error_shown_as_is(run, requests_mock, status_code, message
     result = run()
 
     assert result.exit_code == 1
-    assert result.output.splitlines()[1:] == [
+    assert result.stdout.splitlines() == ["Starting"]
+    assert result.stderr.splitlines() == [
         "Could not create batch",
         message,
         "Aborted!",
@@ -174,7 +181,7 @@ def test_batch_failed(run, requests_mock):
     result = run()
 
     assert result.exit_code == 1
-    assert "Could not read the file" in result.output
+    assert "Could not read the file" in result.stderr
     assert not result.output_file.exists()
 
 
@@ -197,8 +204,8 @@ def test_batch_reports_id_and_progress(run, requests_mock):
 
     result = run()
 
-    assert result.exit_code == 0, result.output
-    assert result.output.splitlines() == [
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout.splitlines() == [
         "Starting",
         f"Batch ID: {BATCH_ID}",
         "Uploading",
@@ -210,6 +217,48 @@ def test_batch_reports_id_and_progress(run, requests_mock):
         "Finished",
         BATCH_ID,
     ]
+
+
+def test_batch_stdout(run, requests_mock):
+    upload = {"part_size": 3, "parts": [{"part_id": 1, "url": "u"}]}
+    requests_mock.post(BATCH_URL, json=batch_response(upload=upload))
+    requests_mock.post(f"{BATCH_URL}/{BATCH_ID}/process", json=batch_response())
+    requests_mock.get(
+        f"{BATCH_URL}/{BATCH_ID}",
+        json=batch_response("completed", 100.0, download_url=DOWNLOAD_URL),
+    )
+    requests_mock.get(DOWNLOAD_URL, content=b'{"type": "FeatureCollection"}')
+
+    result = run(output_args=["--stdout"])
+
+    assert result.exit_code == 0, result.stderr
+    assert result.stdout_bytes == b'{"type": "FeatureCollection"}'
+    assert result.stderr.splitlines() == [
+        "Starting",
+        f"Batch ID: {BATCH_ID}",
+        "Uploading",
+        "Processing",
+        "Progress: 0.0%",
+        "Downloading",
+        "Finished",
+        BATCH_ID,
+    ]
+    assert not result.output_file.exists()
+
+
+@pytest.mark.parametrize(
+    "output_args, message",
+    [
+        ([], "Pass either --output or --stdout"),
+        (["--stdout", "--output=out.geojson"], "can't be used together"),
+    ],
+)
+def test_batch_output_options_checked(run, requests_mock, output_args, message):
+    result = run(output_args=output_args)
+
+    assert result.exit_code == 2
+    assert message in result.stderr
+    assert not requests_mock.request_history
 
 
 def test_batch_input_format_from_extension(run, requests_mock):
