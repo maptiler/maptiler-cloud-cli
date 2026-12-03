@@ -90,6 +90,61 @@ For more control over tileset management, you can use the
 [MapTiler Service API](https://docs.maptiler.com/cloud/admin-api/).
 The admin API allows you to create, update or delete a tileset among other actions.
 
+### Auto-georeference a tileset
+
+To georeference an uploaded tileset automatically, use the `tiles georeference` command
+with the ID of the tileset.
+
+```shell
+maptiler-cloud tiles georeference --document-id=EXISTING_TILESET_ID
+```
+
+Without a location, the service reads it from the EXIF metadata of the input file.
+If the file has no location, or you want to use a different one, pass it with
+`--lat` and `--lon`. You must pass both of them.
+
+```shell
+maptiler-cloud tiles georeference --document-id=EXISTING_TILESET_ID --lat=50.0755 --lon=14.4378
+```
+
+The command waits for the georeferencing to finish and prints the ID of the resulting document.
+
+Press Ctrl+C to cancel the georeferencing.
+
+### Batch geocoding
+
+To geocode a whole file of addresses (or coordinates), use the `geocoding batch` command.
+It uploads the file, waits for the geocoding to finish and saves the result.
+
+```shell
+maptiler-cloud geocoding batch --params-file=params.json --output=result.geojson addresses.csv
+```
+
+To write the result to stdout instead, use `--stdout`. Status messages then go to stderr,
+so they don't mix with the result:
+
+```shell
+maptiler-cloud geocoding batch --params-file=params.json --stdout addresses.csv > result.geojson
+```
+
+The input can be a `.csv`, `.xls`, `.xlsx` or `.jsonl` file. The geocoding parameters
+are read from a JSON file, for example:
+
+```json
+{
+  "geocode_type": "forward",
+  "output_format": "geojson",
+  "input_header_row": true,
+  "input_columns": ["query"],
+  "language": "en",
+  "limit": 1
+}
+```
+
+`input_format` is taken from the file extension unless you set it.
+
+Press Ctrl+C to cancel the batch. The command prints the batch ID on the last line.
+
 <br>
 
 ## 💬 Support

@@ -1,3 +1,4 @@
+import json
 import re
 from dataclasses import dataclass
 from operator import attrgetter
@@ -68,6 +69,16 @@ class AutoGeoreferenceResponse:
     state: str
     errors: list[Error]
     progress: float
+
+
+@dataclass
+class GeocodingBatchResponse:
+    id: UUID
+    state: str
+    progress: float
+    upload: Optional[S3Upload]
+    download_url: Optional[str]
+    errors: list[Error]
 
 
 class ClientError(Exception):
@@ -245,6 +256,76 @@ class Client:
         )
         self.check(response)
         return self.auto_georeference_response(response.json())
+
+    def geocoding_batch_response(self, data: dict) -> GeocodingBatchResponse:
+        if data.get("upload") is not None:
+            upload = S3Upload(
+                part_size=data["upload"]["part_size"],
+                parts=[
+                    S3UploadPart(part_id=item["part_id"], url=item["url"])
+                    for item in data["upload"]["parts"]
+                ],
+            )
+        else:
+            upload = None
+
+        if data.get("errors"):
+            errors = [Error(item["message"]) for item in data["errors"]]
+        else:
+            errors = []
+
+        return GeocodingBatchResponse(
+            id=UUID(data["id"]),
+            state=data["state"],
+            progress=data["progress"],
+            upload=upload,
+            download_url=data.get("download_url"),
+            errors=errors,
+        )
+
+    def create_geocoding_batch(
+        self, filename: str, size: int, params: dict
+    ) -> GeocodingBatchResponse:
+        response = self.session.post(
+            urljoin(self.base_url, "/v1/geocoding/batch"),
+            json={"filename": filename, "size": size, "params": params},
+        )
+        self.check(response)
+        return self.geocoding_batch_response(response.json())
+
+    def geocoding_batch(self, batch_id: UUID) -> GeocodingBatchResponse:
+        response = self.session.get(
+            urljoin(self.base_url, f"/v1/geocoding/batch/{batch_id}")
+        )
+        self.check(response)
+        return self.geocoding_batch_response(response.json())
+
+    def process_geocoding_batch(
+        self, batch_id: UUID, upload_result: S3UploadResult
+    ) -> GeocodingBatchResponse:
+        response = self.session.post(
+            urljoin(self.base_url, f"/v1/geocoding/batch/{batch_id}/process"),
+            json={
+                "upload_result": {
+                    "type": "s3_multipart",
+                    "parts": [
+                        {"part_id": item.part_id, "etag": item.etag}
+                        for item in sorted(
+                            upload_result.parts, key=attrgetter("part_id")
+                        )
+                    ],
+                }
+            },
+        )
+        self.check(response)
+        return self.geocoding_batch_response(response.json())
+
+    def cancel_geocoding_batch(self, batch_id: UUID) -> GeocodingBatchResponse:
+        response = self.session.post(
+            urljoin(self.base_url, f"/v1/geocoding/batch/{batch_id}/cancel")
+        )
+        self.check(response)
+        return self.geocoding_batch_response(response.json())
 
 
 @click.group()
@@ -442,3 +523,142 @@ def georeference(
         for error in task.errors:
             click.echo(error.message, err=True)
         raise click.Abort()
+
+
+@cli.group()
+def geocoding():
+    pass
+
+
+@geocoding.command("batch")
+@click.option(
+    "--params-file",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    required=True,
+    help="JSON file with the geocoding parameters.",
+)
+@click.option(
+    "--output",
+    type=click.Path(dir_okay=False, path_type=Path),
+    help="Where to save the result.",
+)
+@click.option(
+    "--stdout",
+    "to_stdout",
+    is_flag=True,
+    help="Write the result to stdout. Status messages go to stderr.",
+)
+@click.argument(
+    "input_file",
+    metavar="INPUT",
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+)
+@click.pass_context
+def geocoding_batch(
+    context: click.Context,
+    params_file: Path,
+    output: Optional[Path],
+    to_stdout: bool,
+    input_file: Path,
+):
+    client: Client = context.obj
+
+    if output is not None and to_stdout:
+        raise click.UsageError("--output and --stdout can't be used together")
+    if output is None and not to_stdout:
+        raise click.UsageError("Pass either --output or --stdout")
+
+    # With --stdout, the result goes to stdout, so status messages go to stderr.
+    def echo(message):
+        click.echo(message, err=to_stdout)
+
+    try:
+        params = json.loads(params_file.read_text(encoding="utf-8"))
+    except ValueError as ex:
+        raise click.BadParameter(str(ex), param_hint="--params-file")
+    if not isinstance(params, dict):
+        raise click.BadParameter("must be a JSON object", param_hint="--params-file")
+    if "input_format" not in params and input_file.suffix:
+        params["input_format"] = input_file.suffix[1:]
+
+    echo("Starting")
+    try:
+        batch = client.create_geocoding_batch(
+            filename=input_file.name,
+            size=input_file.stat().st_size,
+            params=params,
+        )
+    except ClientError as ex:
+        click.echo("Could not create batch", err=True)
+        for error in ex.errors:
+            click.echo(error.message, err=True)
+        raise click.Abort()
+    echo(f"Batch ID: {batch.id}")
+
+    try:
+        echo("Uploading")
+        if batch.upload is None:
+            raise RuntimeError("No upload in the response")
+        upload_result = upload_to_s3(input_file, batch.upload)
+
+        echo("Processing")
+        try:
+            batch = client.process_geocoding_batch(batch.id, upload_result)
+        except ClientError as ex:
+            click.echo("Could not start processing", err=True)
+            for error in ex.errors:
+                click.echo(error.message, err=True)
+            raise click.Abort()
+
+        delay = 5
+        last_status = None
+        while batch.state not in {"completed", "canceled", "failed"}:
+            status = geocoding_batch_status(batch)
+            if status != last_status:
+                echo(status)
+                last_status = status
+            sleep(delay)
+            if delay < 60:
+                delay += 1
+            batch = client.geocoding_batch(batch.id)
+    except KeyboardInterrupt:
+        click.echo("Canceling", err=True)
+        client.cancel_geocoding_batch(batch.id)
+        raise click.Abort()
+
+    if batch.state == "completed":
+        echo("Downloading")
+        download_file(batch.download_url, output)
+        echo("Finished")
+        echo(batch.id)
+    elif batch.state == "canceled":
+        echo("Canceled")
+    elif batch.state == "failed":
+        click.echo("Failed", err=True)
+        for error in batch.errors:
+            click.echo(error.message, err=True)
+        raise click.Abort()
+
+
+def geocoding_batch_status(batch: GeocodingBatchResponse) -> str:
+    # While the server still waits for the upload, it reports "processing"
+    # with the upload instructions set.
+    if batch.upload is not None:
+        return "Waiting for the server to register the upload"
+    return f"Progress: {batch.progress:.1f}%"
+
+
+def download_file(url: str, file: Optional[Path]):
+    with requests.get(url, stream=True) as response:
+        if not response.ok:
+            raise RuntimeError("Could not download the result", response.status_code)
+        chunks = response.iter_content(chunk_size=1024 * 1024)
+        if file is None:
+            fp = click.get_binary_stream("stdout")
+            for chunk in chunks:
+                fp.write(chunk)
+            fp.flush()
+        else:
+            with file.open("wb") as fp:
+                for chunk in chunks:
+                    fp.write(chunk)
