@@ -178,6 +178,40 @@ def test_batch_failed(run, requests_mock):
     assert not result.output_file.exists()
 
 
+def test_batch_reports_id_and_progress(run, requests_mock):
+    upload = {"part_size": 3, "parts": [{"part_id": 1, "url": "u"}]}
+    requests_mock.post(BATCH_URL, json=batch_response(upload=upload))
+    requests_mock.post(
+        f"{BATCH_URL}/{BATCH_ID}/process", json=batch_response(upload=upload)
+    )
+    requests_mock.get(
+        f"{BATCH_URL}/{BATCH_ID}",
+        [
+            {"json": batch_response()},
+            {"json": batch_response()},
+            {"json": batch_response(progress=42.123)},
+            {"json": batch_response("completed", 100.0, download_url=DOWNLOAD_URL)},
+        ],
+    )
+    requests_mock.get(DOWNLOAD_URL, content=b"{}")
+
+    result = run()
+
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [
+        "Starting",
+        f"Batch ID: {BATCH_ID}",
+        "Uploading",
+        "Processing",
+        "Waiting for the server to register the upload",
+        "Progress: 0.0%",
+        "Progress: 42.1%",
+        "Downloading",
+        "Finished",
+        BATCH_ID,
+    ]
+
+
 def test_batch_input_format_from_extension(run, requests_mock):
     create = requests_mock.post(BATCH_URL, status_code=400, json={"errors": []})
 

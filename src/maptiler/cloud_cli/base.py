@@ -578,6 +578,7 @@ def geocoding_batch(
         for error in ex.errors:
             click.echo(error.message, err=True)
         raise click.Abort()
+    click.echo(f"Batch ID: {batch.id}")
 
     try:
         click.echo("Uploading")
@@ -595,7 +596,12 @@ def geocoding_batch(
             raise click.Abort()
 
         delay = 5
+        last_status = None
         while batch.state not in {"completed", "canceled", "failed"}:
+            status = geocoding_batch_status(batch)
+            if status != last_status:
+                click.echo(status)
+                last_status = status
             sleep(delay)
             if delay < 60:
                 delay += 1
@@ -617,6 +623,14 @@ def geocoding_batch(
         for error in batch.errors:
             click.echo(error.message, err=True)
         raise click.Abort()
+
+
+def geocoding_batch_status(batch: GeocodingBatchResponse) -> str:
+    # While the server still waits for the upload, it reports "processing"
+    # with the upload instructions set.
+    if batch.upload is not None:
+        return "Waiting for the server to register the upload"
+    return f"Progress: {batch.progress:.1f}%"
 
 
 def download_file(url: str, file: Path):
