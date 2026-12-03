@@ -352,7 +352,7 @@ def ingest_datasets(
 ):
     client: Client = context.obj
 
-    echo("Starting")
+    click.echo("Starting")
     try:
         ingest = client.create_ingest(
             filename=container.name,
@@ -365,7 +365,7 @@ def ingest_datasets(
             click.echo(error.message, err=True)
         raise click.Abort()
 
-    echo("Uploading")
+    click.echo("Uploading")
     if isinstance(ingest.upload, S3Upload):
         upload_result = upload_to_s3(container, ingest.upload)
     elif isinstance(ingest.upload, GoogleDriveUpload):
@@ -374,7 +374,7 @@ def ingest_datasets(
     else:
         raise RuntimeError
 
-    echo("Processing")
+    click.echo("Processing")
     try:
         ingest = client.process_ingest(ingest.id, upload_result)
     except ClientError as ex:
@@ -391,10 +391,10 @@ def ingest_datasets(
         ingest = client.ingest(ingest.id)
 
     if ingest.state == "completed":
-        echo("Finished")
+        click.echo("Finished")
         click.echo(ingest.document_id)
     elif ingest.state == "canceled":
-        echo("Canceled")
+        click.echo("Canceled")
     elif ingest.state == "failed":
         click.echo("Failed", err=True)
         for error in ingest.errors:
@@ -491,7 +491,7 @@ def georeference(
     else:
         location = None
 
-    echo("Starting")
+    click.echo("Starting")
     try:
         task = client.create_auto_georeference(document_id, location)
     except ClientError as ex:
@@ -500,7 +500,7 @@ def georeference(
             click.echo(error.message, err=True)
         raise click.Abort()
 
-    echo("Processing")
+    click.echo("Processing")
     try:
         delay = 5
         while task.state not in {"completed", "canceled", "failed"}:
@@ -514,10 +514,10 @@ def georeference(
         raise click.Abort()
 
     if task.state == "completed":
-        echo("Finished")
+        click.echo("Finished")
         click.echo(task.output_document_id)
     elif task.state == "canceled":
-        echo("Canceled")
+        click.echo("Canceled")
     elif task.state == "failed":
         click.echo("Failed", err=True)
         for error in task.errors:
