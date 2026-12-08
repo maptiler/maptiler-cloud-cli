@@ -318,9 +318,7 @@ class Client:
                     "type": "s3_multipart",
                     "parts": [
                         {"part_id": item.part_id, "etag": item.etag}
-                        for item in sorted(
-                            upload_result.parts, key=attrgetter("part_id")
-                        )
+                        for item in upload_result.parts
                     ],
                 }
             },
