@@ -80,6 +80,14 @@ class GeocodingBatchResponse:
     download_url: Optional[str]
     errors: list[Error]
 
+    @property
+    def status(self) -> str:
+        # While the server still waits for the upload, it reports "processing"
+        # with the upload instructions set.
+        if self.upload is not None:
+            return "Waiting for the server to register the upload"
+        return f"Progress: {self.progress:.1f}%"
+
 
 class ClientError(Exception):
     status_code: int
@@ -613,7 +621,7 @@ def geocoding_batch(
         delay = 5
         last_status = None
         while batch.state not in {"completed", "canceled", "failed"}:
-            status = geocoding_batch_status(batch)
+            status = batch.status
             if status != last_status:
                 echo(status)
                 last_status = status
@@ -627,6 +635,7 @@ def geocoding_batch(
         raise click.Abort()
 
     if batch.state == "completed":
+        assert batch.download_url
         echo("Downloading")
         download_file(batch.download_url, output)
         echo("Finished")
@@ -638,14 +647,6 @@ def geocoding_batch(
         for error in batch.errors:
             click.echo(error.message, err=True)
         raise click.Abort()
-
-
-def geocoding_batch_status(batch: GeocodingBatchResponse) -> str:
-    # While the server still waits for the upload, it reports "processing"
-    # with the upload instructions set.
-    if batch.upload is not None:
-        return "Waiting for the server to register the upload"
-    return f"Progress: {batch.progress:.1f}%"
 
 
 def download_file(url: str, file: Optional[Path]):
