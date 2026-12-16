@@ -342,7 +342,7 @@ upload_workers_option = click.option(
     type=click.IntRange(min=1),
     default=S3_UPLOAD_WORKERS,
     show_default=True,
-    help="How many parts of the file to upload at the same time.",
+    help="Max number of workers to deploy for file upload",
 )
 
 
