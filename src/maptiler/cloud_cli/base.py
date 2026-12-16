@@ -1,5 +1,6 @@
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from operator import attrgetter
 from pathlib import Path
@@ -334,6 +335,17 @@ class Client:
         return self.geocoding_batch_response(response.json())
 
 
+S3_UPLOAD_WORKERS = 8
+
+upload_workers_option = click.option(
+    "--upload-workers",
+    type=click.IntRange(min=1),
+    default=S3_UPLOAD_WORKERS,
+    show_default=True,
+    help="How many parts of the file to upload at the same time.",
+)
+
+
 @click.group()
 @click.option("--token", type=str, envvar="MAPTILER_TOKEN", required=True)
 @click.option("--base-url", type=str, hidden=True)
@@ -349,11 +361,13 @@ def tiles():
 
 @tiles.command("ingest")
 @click.option("--document-id", type=UUID)
+@upload_workers_option
 @click.argument("container", type=Path)
 @click.pass_context
 def ingest_datasets(
     context: click.Context,
     document_id: Optional[UUID],
+    upload_workers: int,
     container: Path,
 ):
     client: Client = context.obj
@@ -373,7 +387,7 @@ def ingest_datasets(
 
     click.echo("Uploading")
     if isinstance(ingest.upload, S3Upload):
-        upload_result = upload_to_s3(container, ingest.upload)
+        upload_result = upload_to_s3(container, ingest.upload, upload_workers)
     elif isinstance(ingest.upload, GoogleDriveUpload):
         upload_to_google_drive(container, ingest.upload.url)
         upload_result = None
@@ -408,36 +422,54 @@ def ingest_datasets(
         raise click.Abort()
 
 
-def upload_to_s3(file: Path, upload: S3Upload) -> S3UploadResult:
+def upload_to_s3(
+    file: Path, upload: S3Upload, max_workers: int = S3_UPLOAD_WORKERS
+) -> S3UploadResult:
     from urllib3.util.retry import Retry
 
-    http = urllib3.PoolManager(retries=Retry(total=5, backoff_factor=0.5))
-
-    parts = []
     file_size = file.stat().st_size
+    parts = sorted(upload.parts, key=attrgetter("part_id"))
+    # No point in starting more threads than there are parts. The pool needs at
+    # least one thread even when the list of parts is empty.
+    workers = max(1, min(max_workers, len(parts)))
 
-    with file.open("rb") as fp:
-        for part in sorted(upload.parts, key=attrgetter("part_id")):
-            lower = (part.part_id - 1) * upload.part_size
-            upper = min(lower + upload.part_size, file_size)
-            length = upper - lower
+    http = urllib3.PoolManager(
+        maxsize=workers, retries=Retry(total=5, backoff_factor=0.5)
+    )
 
+    def upload_part(part: S3UploadPart) -> S3UploadResultPart:
+        lower = (part.part_id - 1) * upload.part_size
+        upper = min(lower + upload.part_size, file_size)
+        length = upper - lower
+
+        with file.open("rb") as fp:
             fp.seek(lower)
+            body = fp.read(length)
 
-            response = http.request(
-                method="PUT",
-                url=part.url,
-                headers={"Content-Length": str(length)},
-                body=fp.read(length),
-            )
-            if response.status >= 400:
-                raise RuntimeError(response.status, response.read())
+        response = http.request(
+            method="PUT",
+            url=part.url,
+            headers={"Content-Length": str(length)},
+            body=body,
+        )
+        if response.status >= 400:
+            raise RuntimeError(response.status, response.read())
 
-            parts.append(
-                S3UploadResultPart(part_id=part.part_id, etag=response.headers["ETag"])
-            )
+        return S3UploadResultPart(part_id=part.part_id, etag=response.headers["ETag"])
 
-    return S3UploadResult(parts=parts)
+    results = []
+
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        futures = [executor.submit(upload_part, part) for part in parts]
+        try:
+            for future in as_completed(futures):
+                results.append(future.result())
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
+
+    return S3UploadResult(parts=sorted(results, key=attrgetter("part_id")))
 
 
 def upload_to_google_drive(file: Path, url: str):
@@ -554,6 +586,7 @@ def geocoding():
     is_flag=True,
     help="Write the result to stdout. Status messages go to stderr.",
 )
+@upload_workers_option
 @click.argument(
     "input_file",
     metavar="INPUT",
@@ -565,6 +598,7 @@ def geocoding_batch(
     params_file: Path,
     output: Optional[Path],
     to_stdout: bool,
+    upload_workers: int,
     input_file: Path,
 ):
     client: Client = context.obj
@@ -605,7 +639,7 @@ def geocoding_batch(
         echo("Uploading")
         if batch.upload is None:
             raise RuntimeError("No upload in the response")
-        upload_result = upload_to_s3(input_file, batch.upload)
+        upload_result = upload_to_s3(input_file, batch.upload, upload_workers)
 
         echo("Processing")
         try:

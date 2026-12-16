@@ -42,9 +42,11 @@ def batch_response(state="processing", progress=0.0, **kwargs):
 @pytest.fixture
 def run(tmp_path, monkeypatch):
     uploads = []
+    upload_workers = []
 
-    def fake_upload(file, upload):
+    def fake_upload(file, upload, max_workers):
         uploads.append(upload)
+        upload_workers.append(max_workers)
         return S3UploadResult(
             parts=[
                 S3UploadResultPart(part_id=part.part_id, etag=f'"etag{part.part_id}"')
@@ -55,7 +57,12 @@ def run(tmp_path, monkeypatch):
     monkeypatch.setattr(base, "upload_to_s3", fake_upload)
     monkeypatch.setattr(base, "sleep", lambda seconds: None)
 
-    def run(params=FORWARD_PARAMS, input_name="addresses.csv", output_args=None):
+    def run(
+        params=FORWARD_PARAMS,
+        input_name="addresses.csv",
+        output_args=None,
+        extra_args=(),
+    ):
         input_file = tmp_path / input_name
         input_file.write_text("Bar")
         params_file = tmp_path / "params.json"
@@ -75,10 +82,12 @@ def run(tmp_path, monkeypatch):
                 "batch",
                 f"--params-file={params_file}",
                 *output_args,
+                *extra_args,
                 str(input_file),
             ],
         )
         result.uploads = uploads
+        result.upload_workers = upload_workers
         result.output_file = tmp_path / "out.geojson"
         return result
 
