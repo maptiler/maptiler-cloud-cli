@@ -1,5 +1,6 @@
 import json
 import re
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from operator import attrgetter
@@ -434,20 +435,30 @@ def ingest_datasets(
         raise click.Abort()
 
 
-class FileSlice:
-    """Read-only view of `length` bytes of a file, starting at `offset`.
+class UploadStopped(Exception):
+    pass
 
-    Positions are relative to the slice. urllib3 uses `tell` and `seek` to rewind
-    the request body before a retry.
+
+class PartUploadBody:
+    """Body of one part upload: `length` bytes of a file, starting at `offset`.
+
+    Positions are relative to the part. urllib3 uses `tell` and `seek` to rewind
+    the body before a retry.
+
+    Once `stop` is set, reading raises `UploadStopped`. urllib3 sends the body in
+    small chunks, so this aborts an upload that is in progress.
     """
 
-    def __init__(self, fp: BinaryIO, offset: int, length: int):
+    def __init__(self, fp: BinaryIO, offset: int, length: int, stop: threading.Event):
         self._fp = fp
         self._offset = offset
         self._length = length
+        self._stop = stop
         self.seek(0)
 
     def read(self, size: Optional[int] = -1) -> bytes:
+        if self._stop.is_set():
+            raise UploadStopped
         remaining = self._length - self.tell()
         if size is None or size < 0 or size > remaining:
             size = remaining
@@ -475,6 +486,10 @@ def upload_to_s3(
         maxsize=workers, retries=Retry(total=5, backoff_factor=0.5)
     )
 
+    # Set on failure or Ctrl+C, so that the parts being uploaded stop early.
+    # Otherwise, the app shutdown would be delayed until all running workers finish
+    stop = threading.Event()
+
     def upload_part(part: S3UploadPart) -> S3UploadResultPart:
         lower = (part.part_id - 1) * upload.part_size
         upper = min(lower + upload.part_size, file_size)
@@ -487,7 +502,7 @@ def upload_to_s3(
                 method="PUT",
                 url=part.url,
                 headers={"Content-Length": str(length)},
-                body=cast(IO, FileSlice(fp, lower, length)),
+                body=cast(IO, PartUploadBody(fp, lower, length, stop)),
             )
         if response.status >= 400:
             raise RuntimeError(response.status, response.data)
@@ -502,6 +517,7 @@ def upload_to_s3(
             for future in as_completed(futures):
                 results.append(future.result())
         except BaseException:
+            stop.set()
             for future in futures:
                 future.cancel()
             raise
