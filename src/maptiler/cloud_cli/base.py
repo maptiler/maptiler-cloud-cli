@@ -219,6 +219,13 @@ class Client:
         self.check(response)
         return self.ingest_response(response.json())
 
+    def cancel_ingest(self, ingest_id: UUID) -> IngestResponse:
+        response = self.session.post(
+            urljoin(self.base_url, f"/v1/datasets/ingest/{ingest_id}/cancel")
+        )
+        self.check(response)
+        return self.ingest_response(response.json())
+
     def auto_georeference_response(self, data: dict) -> AutoGeoreferenceResponse:
         if data.get("errors"):
             errors = [Error(item["message"]) for item in data["errors"]]
@@ -385,30 +392,35 @@ def ingest_datasets(
             click.echo(error.message, err=True)
         raise click.Abort()
 
-    click.echo("Uploading")
-    if isinstance(ingest.upload, S3Upload):
-        upload_result = upload_to_s3(container, ingest.upload, upload_workers)
-    elif isinstance(ingest.upload, GoogleDriveUpload):
-        upload_to_google_drive(container, ingest.upload.url)
-        upload_result = None
-    else:
-        raise RuntimeError
-
-    click.echo("Processing")
     try:
-        ingest = client.process_ingest(ingest.id, upload_result)
-    except ClientError as ex:
-        click.echo("Could not start processing", err=True)
-        for error in ex.errors:
-            click.echo(error.message, err=True)
-        raise click.Abort()
+        click.echo("Uploading")
+        if isinstance(ingest.upload, S3Upload):
+            upload_result = upload_to_s3(container, ingest.upload, upload_workers)
+        elif isinstance(ingest.upload, GoogleDriveUpload):
+            upload_to_google_drive(container, ingest.upload.url)
+            upload_result = None
+        else:
+            raise RuntimeError
 
-    delay = 5
-    while ingest.state not in {"completed", "canceled", "failed"}:
-        sleep(delay)
-        if delay < 60:
-            delay += 1
-        ingest = client.ingest(ingest.id)
+        click.echo("Processing")
+        try:
+            ingest = client.process_ingest(ingest.id, upload_result)
+        except ClientError as ex:
+            click.echo("Could not start processing", err=True)
+            for error in ex.errors:
+                click.echo(error.message, err=True)
+            raise click.Abort()
+
+        delay = 5
+        while ingest.state not in {"completed", "canceled", "failed"}:
+            sleep(delay)
+            if delay < 60:
+                delay += 1
+            ingest = client.ingest(ingest.id)
+    except KeyboardInterrupt:
+        click.echo("Canceling", err=True)
+        client.cancel_ingest(ingest.id)
+        raise click.Abort()
 
     if ingest.state == "completed":
         click.echo("Finished")
