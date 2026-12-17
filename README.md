@@ -68,6 +68,8 @@ maptiler-cloud tiles ingest v1.mbtiles
 
 The command will print out the tileset ID on the last line.
 
+Press Ctrl+C to cancel the ingest, both during the upload or processing.
+
 Large files are uploaded in parts, 8 at the same time by default. To change that,
 use `--upload-workers`. Each part being uploaded is kept in memory, so a lower
 number uses less memory. The option works the same way for `geocoding batch`.
