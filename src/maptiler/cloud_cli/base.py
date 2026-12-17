@@ -453,7 +453,7 @@ def upload_to_s3(
             body=body,
         )
         if response.status >= 400:
-            raise RuntimeError(response.status, response.read())
+            raise RuntimeError(response.status, response.data)
 
         return S3UploadResultPart(part_id=part.part_id, etag=response.headers["ETag"])
 
