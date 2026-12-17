@@ -516,7 +516,9 @@ def upload_to_s3(
         try:
             for future in as_completed(futures):
                 results.append(future.result())
-        except BaseException:
+        except BaseException as ex:
+            if isinstance(ex, KeyboardInterrupt):
+                click.echo("Stopping upload", err=True)
             stop.set()
             for future in futures:
                 future.cancel()
