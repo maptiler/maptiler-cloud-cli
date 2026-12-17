@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from operator import attrgetter
 from pathlib import Path
 from time import sleep
-from typing import Optional, Union
+from typing import IO, BinaryIO, Optional, Union, cast
 from urllib.parse import urljoin
 from uuid import UUID
 
@@ -422,6 +422,32 @@ def ingest_datasets(
         raise click.Abort()
 
 
+class FileSlice:
+    """Read-only view of `length` bytes of a file, starting at `offset`.
+
+    Positions are relative to the slice. urllib3 uses `tell` and `seek` to rewind
+    the request body before a retry.
+    """
+
+    def __init__(self, fp: BinaryIO, offset: int, length: int):
+        self._fp = fp
+        self._offset = offset
+        self._length = length
+        self.seek(0)
+
+    def read(self, size: Optional[int] = -1) -> bytes:
+        remaining = self._length - self.tell()
+        if size is None or size < 0 or size > remaining:
+            size = remaining
+        return self._fp.read(size)
+
+    def tell(self) -> int:
+        return self._fp.tell() - self._offset
+
+    def seek(self, position: int) -> None:
+        self._fp.seek(self._offset + position)
+
+
 def upload_to_s3(
     file: Path, upload: S3Upload, max_workers: int = S3_UPLOAD_WORKERS
 ) -> S3UploadResult:
@@ -443,15 +469,14 @@ def upload_to_s3(
         length = upper - lower
 
         with file.open("rb") as fp:
-            fp.seek(lower)
-            body = fp.read(length)
-
-        response = http.request(
-            method="PUT",
-            url=part.url,
-            headers={"Content-Length": str(length)},
-            body=body,
-        )
+            # Content-Length has to be set explicitly, otherwise urllib3 would use
+            # chunked transfer encoding, which S3 does not accept.
+            response = http.request(
+                method="PUT",
+                url=part.url,
+                headers={"Content-Length": str(length)},
+                body=cast(IO, FileSlice(fp, lower, length)),
+            )
         if response.status >= 400:
             raise RuntimeError(response.status, response.data)
 
