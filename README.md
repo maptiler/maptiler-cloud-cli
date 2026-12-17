@@ -68,6 +68,14 @@ maptiler-cloud tiles ingest v1.mbtiles
 
 The command will print out the tileset ID on the last line.
 
+Large files are uploaded in parts, 8 at the same time by default. To change that,
+use `--upload-workers`. Each part being uploaded is kept in memory, so a lower
+number uses less memory. The option works the same way for `geocoding batch`.
+
+```shell
+maptiler-cloud tiles ingest --upload-workers=4 v1.mbtiles
+```
+
 > :information_source: The GeoPackage must have a tile matrix set. Read the
 > [Vector tiles generating (basic)](https://documentation.maptiler.com/hc/en-us/articles/360020887038-Vector-tiles-generating-basic-)
 > article to learn how to create a valid GeoPackage or MBTiles from the
