@@ -1,11 +1,14 @@
+from __future__ import annotations
+
 import json
 import re
+import sys
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from operator import attrgetter
 from pathlib import Path
 from time import sleep
-from typing import IO, BinaryIO, Optional, Union, cast
+from typing import IO, BinaryIO, cast
 from urllib.parse import urljoin
 from uuid import UUID
 
@@ -50,9 +53,9 @@ class S3UploadResult:
 @dataclass
 class IngestResponse:
     id: UUID
-    document_id: Optional[UUID]
+    document_id: UUID | None
     state: str
-    upload: Union[S3Upload, GoogleDriveUpload, None]
+    upload: S3Upload | GoogleDriveUpload | None
     errors: list[Error]
 
 
@@ -66,7 +69,7 @@ class Location:
 class AutoGeoreferenceResponse:
     id: UUID
     input_document_id: UUID
-    output_document_id: Optional[UUID]
+    output_document_id: UUID | None
     state: str
     errors: list[Error]
     progress: float
@@ -77,8 +80,8 @@ class GeocodingBatchResponse:
     id: UUID
     state: str
     progress: float
-    upload: Optional[S3Upload]
-    download_url: Optional[str]
+    upload: S3Upload | None
+    download_url: str | None
     errors: list[Error]
 
     @property
@@ -103,7 +106,7 @@ class Client:
     base_url: str
     session: requests.Session
 
-    def __init__(self, token: str, base_url: Optional[str] = None):
+    def __init__(self, token: str, base_url: str | None = None):
         from requests.adapters import HTTPAdapter
         from urllib3.util.retry import Retry
 
@@ -165,7 +168,7 @@ class Client:
         )
 
     def create_ingest(
-        self, filename: str, size: int, document_id: Optional[UUID]
+        self, filename: str, size: int, document_id: UUID | None
     ) -> IngestResponse:
         if document_id is None:
             url = urljoin(self.base_url, "/v1/datasets/ingest")
@@ -194,7 +197,7 @@ class Client:
         return self.ingest_response(response.json())
 
     def process_ingest(
-        self, ingest_id: UUID, upload_result: Optional[S3UploadResult]
+        self, ingest_id: UUID, upload_result: S3UploadResult | None
     ) -> IngestResponse:
         url = urljoin(self.base_url, f"/v1/datasets/ingest/{ingest_id}/process")
         if upload_result is None:
@@ -239,7 +242,7 @@ class Client:
         )
 
     def create_auto_georeference(
-        self, document_id: UUID, location: Optional[Location]
+        self, document_id: UUID, location: Location | None
     ) -> AutoGeoreferenceResponse:
         url = urljoin(self.base_url, f"/v1/datasets/{document_id}/auto_georeference")
         if location is None:
@@ -366,7 +369,7 @@ def tiles():
 @click.pass_context
 def ingest_datasets(
     context: click.Context,
-    document_id: Optional[UUID],
+    document_id: UUID | None,
     upload_workers: int,
     container: Path,
 ):
@@ -392,7 +395,7 @@ def ingest_datasets(
         upload_to_google_drive(container, ingest.upload.url)
         upload_result = None
     else:
-        raise RuntimeError
+        raise RuntimeError  # noqa: TRY004
 
     click.echo("Processing")
     try:
@@ -435,7 +438,7 @@ class FileSlice:
         self._length = length
         self.seek(0)
 
-    def read(self, size: Optional[int] = -1) -> bytes:
+    def read(self, size: int | None = -1) -> bytes:
         remaining = self._length - self.tell()
         if size is None or size < 0 or size > remaining:
             size = remaining
@@ -507,17 +510,17 @@ def upload_to_google_drive(file: Path, url: str):
         chunk = fp.read(chunk_size)
         while True:
             if chunk is not None:
-                range = "bytes {}-{}/{}".format(
-                    offset, offset + len(chunk) - 1, file_size
-                )
+                range = f"bytes {offset}-{offset + len(chunk) - 1}/{file_size}"
             else:
-                range = "bytes */{}".format(file_size)
+                range = f"bytes */{file_size}"
             response = session.put(url, data=chunk, headers={"Content-Range": range})
             if response.status_code in {200, 201}:
                 return
             elif response.status_code == 308:
                 retries = 0
                 match = re.fullmatch(r"bytes=\d+-(\d+)", response.headers["Range"])
+                if match is None:
+                    raise RuntimeError("Unexpected Range", response.headers["Range"])
                 offset = int(match.group(1)) + 1
                 fp.seek(offset)
                 chunk = fp.read(chunk_size)
@@ -527,7 +530,6 @@ def upload_to_google_drive(file: Path, url: str):
                 timeout = 2**retries
                 sleep(timeout)
                 retries += 1
-                offset = None
                 chunk = None
             else:
                 response.raise_for_status()
@@ -541,8 +543,8 @@ def upload_to_google_drive(file: Path, url: str):
 def georeference(
     context: click.Context,
     document_id: UUID,
-    lat: Optional[float],
-    lon: Optional[float],
+    lat: float | None,
+    lon: float | None,
 ):
     client: Client = context.obj
 
@@ -621,7 +623,7 @@ def geocoding():
 def geocoding_batch(
     context: click.Context,
     params_file: Path,
-    output: Optional[Path],
+    output: Path | None,
     to_stdout: bool,
     upload_workers: int,
     input_file: Path,
@@ -706,13 +708,13 @@ def geocoding_batch(
         raise click.Abort()
 
 
-def download_file(url: str, file: Optional[Path]):
+def download_file(url: str, file: Path | None):
     with requests.get(url, stream=True) as response:
         if not response.ok:
             raise RuntimeError("Could not download the result", response.status_code)
         chunks = response.iter_content(chunk_size=1024 * 1024)
         if file is None:
-            fp = click.get_binary_stream("stdout")
+            fp = sys.stdout.buffer
             for chunk in chunks:
                 fp.write(chunk)
             fp.flush()
