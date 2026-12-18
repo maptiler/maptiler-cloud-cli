@@ -1,5 +1,6 @@
 import json
 import uuid
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -70,10 +71,10 @@ def run(tmp_path, monkeypatch):
         if output_args is None:
             output_args = [f"--output={tmp_path / 'out.geojson'}"]
         try:
-            runner = CliRunner(mix_stderr=False)  # click < 8.2
+            runner = CliRunner(mix_stderr=False)  # ty: ignore[unknown-argument]  # click < 8.2
         except TypeError:
             runner = CliRunner()  # click >= 8.2 keeps stderr apart already
-        result = runner.invoke(
+        result: Any = runner.invoke(
             cli,
             [
                 "--token=Foo",

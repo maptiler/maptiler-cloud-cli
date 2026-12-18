@@ -37,6 +37,12 @@ This tool allows you [upload map data](https://docs.maptiler.com/guides/map-tili
 pip install maptiler-cloud-cli
 ```
 
+Or, if you use [uv](https://docs.astral.sh/uv/), install it as a standalone tool (pip and venv are not needed):
+
+```shell
+uv tool install maptiler-cloud-cli
+```
+
 <br>
 
 ## 🚀 Basic Usage
@@ -176,6 +182,20 @@ We love contributions from the community! Whether it's bug reports, feature requ
 - Ensure your code follows our style guidelines
 - Give your pull request a clear, descriptive summary
 - Open a Pull Request with a comprehensive description
+
+### Development
+
+The project is managed with [uv](https://docs.astral.sh/uv/).
+
+```shell
+uv sync                      # create .venv and install all dependencies
+uv run pre-commit install    # run ruff and ty before each commit
+uv run maptiler-cloud --help # run the CLI from the source tree
+uv run pytest                # run the tests
+uv run ruff check .          # lint the code
+uv run ruff format .         # format the code
+uv run ty check .            # type check
+```
 
 <br>
 
