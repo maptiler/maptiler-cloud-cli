@@ -404,7 +404,7 @@ def ingest_datasets(
             upload_to_google_drive(container, ingest.upload.url)
             upload_result = None
         else:
-            raise RuntimeError
+            raise TypeError
 
         click.echo("Processing")
         try:
