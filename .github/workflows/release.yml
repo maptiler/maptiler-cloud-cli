@@ -52,5 +52,4 @@ jobs:
           name: dist
           path: dist/
       - uses: astral-sh/setup-uv@v10.4.2
-      # TODO: remove --dry-run once the release process is verified
-      - run: uv publish --trusted-publishing always --dry-run
+      - run: uv publish --trusted-publishing always
