@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from operator import attrgetter
@@ -222,6 +223,13 @@ class Client:
         self.check(response)
         return self.ingest_response(response.json())
 
+    def cancel_ingest(self, ingest_id: UUID) -> IngestResponse:
+        response = self.session.post(
+            urljoin(self.base_url, f"/v1/datasets/ingest/{ingest_id}/cancel")
+        )
+        self.check(response)
+        return self.ingest_response(response.json())
+
     def auto_georeference_response(self, data: dict) -> AutoGeoreferenceResponse:
         if data.get("errors"):
             errors = [Error(item["message"]) for item in data["errors"]]
@@ -388,30 +396,35 @@ def ingest_datasets(
             click.echo(error.message, err=True)
         raise click.Abort()
 
-    click.echo("Uploading")
-    if isinstance(ingest.upload, S3Upload):
-        upload_result = upload_to_s3(container, ingest.upload, upload_workers)
-    elif isinstance(ingest.upload, GoogleDriveUpload):
-        upload_to_google_drive(container, ingest.upload.url)
-        upload_result = None
-    else:
-        raise RuntimeError  # noqa: TRY004
-
-    click.echo("Processing")
     try:
-        ingest = client.process_ingest(ingest.id, upload_result)
-    except ClientError as ex:
-        click.echo("Could not start processing", err=True)
-        for error in ex.errors:
-            click.echo(error.message, err=True)
-        raise click.Abort()
+        click.echo("Uploading")
+        if isinstance(ingest.upload, S3Upload):
+            upload_result = upload_to_s3(container, ingest.upload, upload_workers)
+        elif isinstance(ingest.upload, GoogleDriveUpload):
+            upload_to_google_drive(container, ingest.upload.url)
+            upload_result = None
+        else:
+            raise TypeError
 
-    delay = 5
-    while ingest.state not in {"completed", "canceled", "failed"}:
-        sleep(delay)
-        if delay < 60:
-            delay += 1
-        ingest = client.ingest(ingest.id)
+        click.echo("Processing")
+        try:
+            ingest = client.process_ingest(ingest.id, upload_result)
+        except ClientError as ex:
+            click.echo("Could not start processing", err=True)
+            for error in ex.errors:
+                click.echo(error.message, err=True)
+            raise click.Abort()
+
+        delay = 5
+        while ingest.state not in {"completed", "canceled", "failed"}:
+            sleep(delay)
+            if delay < 60:
+                delay += 1
+            ingest = client.ingest(ingest.id)
+    except KeyboardInterrupt:
+        click.echo("Canceling", err=True)
+        client.cancel_ingest(ingest.id)
+        raise click.Abort()
 
     if ingest.state == "completed":
         click.echo("Finished")
@@ -425,20 +438,30 @@ def ingest_datasets(
         raise click.Abort()
 
 
-class FileSlice:
-    """Read-only view of `length` bytes of a file, starting at `offset`.
+class UploadStopped(Exception):
+    pass
 
-    Positions are relative to the slice. urllib3 uses `tell` and `seek` to rewind
-    the request body before a retry.
+
+class PartUploadBody:
+    """Body of one part upload: `length` bytes of a file, starting at `offset`.
+
+    Positions are relative to the part. urllib3 uses `tell` and `seek` to rewind
+    the body before a retry.
+
+    Once `stop` is set, reading raises `UploadStopped`. urllib3 sends the body in
+    small chunks, so this aborts an upload that is in progress.
     """
 
-    def __init__(self, fp: BinaryIO, offset: int, length: int):
+    def __init__(self, fp: BinaryIO, offset: int, length: int, stop: threading.Event):
         self._fp = fp
         self._offset = offset
         self._length = length
+        self._stop = stop
         self.seek(0)
 
     def read(self, size: int | None = -1) -> bytes:
+        if self._stop.is_set():
+            raise UploadStopped
         remaining = self._length - self.tell()
         if size is None or size < 0 or size > remaining:
             size = remaining
@@ -466,6 +489,10 @@ def upload_to_s3(
         maxsize=workers, retries=Retry(total=5, backoff_factor=0.5)
     )
 
+    # Set on failure or Ctrl+C, so that the parts being uploaded stop early.
+    # Otherwise, the app shutdown would be delayed until all running workers finish
+    stop = threading.Event()
+
     def upload_part(part: S3UploadPart) -> S3UploadResultPart:
         lower = (part.part_id - 1) * upload.part_size
         upper = min(lower + upload.part_size, file_size)
@@ -478,7 +505,7 @@ def upload_to_s3(
                 method="PUT",
                 url=part.url,
                 headers={"Content-Length": str(length)},
-                body=cast(IO, FileSlice(fp, lower, length)),
+                body=cast(IO, PartUploadBody(fp, lower, length, stop)),
             )
         if response.status >= 400:
             raise RuntimeError(response.status, response.data)
@@ -492,7 +519,10 @@ def upload_to_s3(
         try:
             for future in as_completed(futures):
                 results.append(future.result())
-        except BaseException:
+        except BaseException as ex:
+            if isinstance(ex, KeyboardInterrupt):
+                click.echo("Stopping upload", err=True)
+            stop.set()
             for future in futures:
                 future.cancel()
             raise
